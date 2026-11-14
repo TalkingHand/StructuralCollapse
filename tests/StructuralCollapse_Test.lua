@@ -14,6 +14,8 @@
 --      2 apples + 4 planks at z0 (2,7).
 --   F, T, V, U, H, L, K, J, B, Z, W, X: described above their build functions (U, J, B, Z and X lie outside the cleared area and
 --      clear their own squares).
+--   S  the vanilla half-built house at 10977,6669..10990,6678 (user report 2026-11-15), on the real map: teleports there.
+--   Y  three vanilla utility poles with street lamps on the real map west of it (user report 2026-11-15).
 StructuralCollapseTest = StructuralCollapseTest or {}
 local T = StructuralCollapseTest
 local SC = StructuralCollapse
@@ -1194,6 +1196,386 @@ function T.probe()
     log("probe: " .. held .. "/" .. #T.house.tiles .. " upper tiles directly supported now")
 end
 
+-- ---------------------------------------------------------------- S: vanilla construction site (real map)
+-- User report 2026-11-15: at the half-built house near 10990,6672 (wall frames carpentry_02_100..102, wooden
+-- walls, braced posts carpentry_03_5/_13, roof frame of carpentry_03 trusses _64.._77 and beams _40/_41 at z1 over
+-- 10977..10989 x 6672..6677) the roof frame stayed up after every wall frame and post was demolished. Cause: the
+-- frame pieces had no roof property, so they were free pieces standing on anything under any of them (litter,
+-- grass, the braced posts). Now: frames on z >= 1 are a roof layer (SC.isRoofFrame), all upright carpentry_03
+-- posts and the frame corner post carpentry_02_103 are posts, the flat plywood construction_01_22/23 is not.
+-- Stages: go there, wait for the squares, check the classification, sledge the walls (the posts still hold the
+-- frame), sledge the posts (the frame drops one level as one layer).
+T.SITE = { fx0 = 10977, fx1 = 10989, fy0 = 6672, fy1 = 6677,      -- the roof frame on z1
+    bx0 = 10975, bx1 = 10992, by0 = 6667, by1 = 6680 }             -- where its supports stand on z0
+
+local function protect()
+    local pl = getPlayer()
+    pl:setGodMod(true); pl:setInvisible(true); pl:setZombiesDontAttack(true)
+    if pl.setGhostMode then pl:setGhostMode(true) end
+end
+
+-- Pictures of a real-map scene (2026-11-15: the first shots were at night, and the poles were outside the
+-- player's view cone, so they came out black): midday, the player a few squares south-east of the target facing
+-- it. Queued as harness steps, so they run before the next stage.
+function T.face(x, y)
+    local pl = getPlayer()
+    if pl.faceLocation then pl:faceLocation(x, y) end
+end
+
+function T.daylight()
+    local gt = getGameTime()
+    if gt and gt.setTimeOfDay then gt:setTimeOfDay(12.0) end
+end
+
+local function shotAt(name, x, y, px, py)
+    PZTest.step("lua StructuralCollapseTest.daylight()")
+    PZTest.step("teleport " .. px .. " " .. py .. " 0")
+    PZTest.step("lua StructuralCollapseTest.face(" .. x .. "," .. y .. ")")
+    PZTest.step("wait 40")
+    PZTest.step("shot " .. name)
+end
+T.shotAt = shotAt
+
+-- where an object is drawn vs where it is (B42 IsoObject.getRenderSquare: renderSquareOverride or the square)
+local function renderInfo(o)
+    local sq, rs = o:getSquare(), o.getRenderSquare and o:getRenderSquare()
+    local function c(q) return q and (q:getX() .. "," .. q:getY() .. "," .. q:getZ()) or "nil" end
+    return c(sq), c(rs), sq == rs
+end
+T.renderInfo = renderInfo
+
+-- carpentry_03 frame pieces (trusses, beams) on a square, by sprite name
+local function framePieces(x, y, z)
+    local out = {}
+    local s = getCell():getGridSquare(x, y, z)
+    local objs = s and s:getObjects()
+    for i = 0, (objs and objs:size() or 0) - 1 do
+        local o = objs:get(i)
+        local n = SC.spriteNameOf(o)
+        if n and SC.frameKind(o) then out[#out + 1] = n end
+    end
+    return out
+end
+
+local function xyOf(k)
+    local x, y = string.match(k, "^(%-?%d+),(%-?%d+)$")
+    return tonumber(x), tonumber(y)
+end
+
+function T.siteGo()
+    protect()
+    T.site = { tries = 0 }
+    PZTest.teleport(10984, 6682, 0)   -- south of the frame, outside it
+end
+
+function T.siteWait()
+    protect()
+    local st = T.SITE
+    local loaded = true
+    for x = st.bx0, st.bx1 do for y = st.by0, st.by1 do
+        if not getCell():getGridSquare(x, y, 0) then loaded = false end
+    end end
+    if loaded and #framePieces(10979, 6672, 1) == 0 then loaded = false end
+    if not loaded then
+        T.site.tries = T.site.tries + 1
+        if T.site.tries < 60 then T.i = T.i - 1; return end   -- this stage again after the next wait
+        ok(false, "S: construction site squares not loaded after " .. T.site.tries .. " tries")
+        T.site.failed = true
+    end
+end
+
+function T.siteBefore()
+    if not T.site or T.site.failed then return end
+    local st = T.SITE
+    T.site.frames, T.site.count = {}, 0
+    local n, roofSq, held, free = 0, 0, 0, 0
+    for x = st.fx0, st.fx1 do for y = st.fy0, st.fy1 do
+        local names = framePieces(x, y, 1)
+        if #names > 0 then
+            n = n + 1
+            T.site.frames[x .. "," .. y] = names
+            T.site.count = T.site.count + #names
+            local s = getCell():getGridSquare(x, y, 1)
+            if SC.hasRoof(s) then roofSq = roofSq + 1 end
+            if SC.roofSupported(x, y, 1) then held = held + 1 end
+            local objs = s:getObjects()
+            for i = 0, objs:size() - 1 do if SC.isFreeObj(objs:get(i)) then free = free + 1 end end
+        end
+    end end
+    log(string.format("S: frame squares %d, pieces %d, roof squares %d, supported %d, free pieces %d",
+        n, T.site.count, roofSq, held, free))
+    ok(n == 54, "S: 54 frame squares on z1 (map check) - got " .. n)
+    ok(roofSq == n, "S: every frame square is a roof square (" .. roofSq .. "/" .. n .. ")")
+    ok(free == 0, "S: no frame piece is a free piece (" .. free .. ")")
+    ok(held > 0, "S: the frame stands on the walls in vanilla (" .. held .. " squares supported)")
+    local function supportAt(x, y, name)
+        local s = getCell():getGridSquare(x, y, 0)
+        local objs = s and s:getObjects()
+        for i = 0, (objs and objs:size() or 0) - 1 do
+            local o = objs:get(i)
+            if SC.spriteNameOf(o) == name then return SC.isSupport(o) end
+        end
+        return nil
+    end
+    ok(supportAt(10981, 6672, "carpentry_03_13") == true, "S: braced post carpentry_03_13 is a support")
+    ok(supportAt(10981, 6677, "carpentry_03_5") == true, "S: braced post carpentry_03_5 is a support")
+    ok(supportAt(10990, 6678, "carpentry_02_103") == true, "S: frame corner post carpentry_02_103 is a support")
+    ok(supportAt(10988, 6674, "construction_01_23") == false, "S: flat plywood construction_01_23 is not a support")
+    PZTest.shot("site_before")
+end
+
+-- the supports on z0 in the site box: walls (wall edges) only, or everything that is a support
+local function siteSupports(wallsOnly)
+    local st, list = T.SITE, {}
+    for x = st.bx0, st.bx1 do for y = st.by0, st.by1 do
+        local s = getCell():getGridSquare(x, y, 0)
+        local objs = s and s:getObjects()
+        for i = 0, (objs and objs:size() or 0) - 1 do
+            local o = objs:get(i)
+            local wn, ww = SC.wallEdges(o)
+            if (wallsOnly and (wn or ww)) or ((not wallsOnly) and SC.isSupport(o)) then list[#list + 1] = o end
+        end
+    end end
+    return list
+end
+
+-- sledgehammer path; what the action declines is removed directly
+local function sledgeAll(list)
+    local n = 0
+    for _, o in ipairs(list) do
+        if o:getSquare() then
+            pcall(function() ISDestroyStuffAction:new(getPlayer(), o):complete() end)
+            if o:getSquare() and o:getSquare():getObjects():contains(o) then o:getSquare():transmitRemoveItemFromSquare(o) end
+            n = n + 1
+        end
+    end
+    return n
+end
+
+local function frameSquaresUp()
+    local up = 0
+    for k in pairs(T.site.frames) do
+        local x, y = xyOf(k)
+        if #framePieces(x, y, 1) > 0 then up = up + 1 end
+    end
+    return up
+end
+
+function T.siteSledgeWalls()
+    if not T.site or T.site.failed then return end
+    protect()
+    T.site.roofDrops = SC.stats.roofDrops or 0
+    log("S: sledged " .. sledgeAll(siteSupports(true)) .. " walls / wall frames")
+end
+
+function T.siteCheckHeld()
+    if not T.site or T.site.failed then return end
+    protect()
+    local up, left = frameSquaresUp(), #siteSupports(false)
+    log("S: after the walls: " .. left .. " supports left, frame squares up " .. up .. ", last check "
+        .. tostring(SC.lastCheck and SC.lastCheck.res))
+    ok(left > 0 and up == 54, "S: the posts still hold the frame (" .. up .. "/54 squares up, " .. left .. " supports left)")
+end
+
+function T.siteSledgePosts()
+    if not T.site or T.site.failed then return end
+    protect()
+    log("S: sledged " .. sledgeAll(siteSupports(false)) .. " posts and remaining supports")
+end
+
+function T.siteCheck()
+    if not T.site or T.site.failed then return end
+    local up, down, total = 0, 0, 0
+    for k, names in pairs(T.site.frames) do
+        local x, y = xyOf(k)
+        total = total + 1
+        if #framePieces(x, y, 1) > 0 then up = up + 1 end
+        local low, all = framePieces(x, y, 0), true
+        for _, nm in ipairs(names) do
+            local found = false
+            for _, m in ipairs(low) do if m == nm then found = true end end
+            if not found then all = false end
+        end
+        if all then down = down + 1 end
+    end
+    log(string.format("S: frame squares still on z1 %d, with all their pieces on z0 %d / %d; roof drops %d; supports left %d; last check %s",
+        up, down, total, (SC.stats.roofDrops or 0) - (T.site.roofDrops or 0), #siteSupports(false),
+        tostring(SC.lastCheck and SC.lastCheck.res)))
+    ok(up == 0, "S: nothing of the roof frame is left on z1 (" .. up .. " squares)")
+    ok(down == total, "S: the roof frame came down one level in its shape (" .. down .. "/" .. total .. ")")
+    ok((SC.stats.roofDrops or 0) > (T.site.roofDrops or 0), "S: a roof drop ran")
+    -- anything of carpentry_03 left above the ground around the site, and pieces drawn somewhere else
+    local above, stale = 0, 0
+    for x = 10970, 10996 do for y = 6664, 6686 do
+        for z = 1, 2 do
+            local sqr = getCell():getGridSquare(x, y, z)
+            local objs = sqr and sqr:getObjects()
+            for i = 0, (objs and objs:size() or 0) - 1 do
+                local n = SC.spriteNameOf(objs:get(i))
+                if n and string.find(n, "^carpentry_03_") then
+                    above = above + 1
+                    log("S: left above the ground: " .. n .. " at " .. x .. "," .. y .. "," .. z)
+                end
+            end
+        end
+        local g = getCell():getGridSquare(x, y, 0)
+        local objs = g and g:getObjects()
+        for i = 0, (objs and objs:size() or 0) - 1 do
+            local o = objs:get(i)
+            if SC.frameKind(o) then
+                local at, drawn, same = renderInfo(o)
+                if not same then stale = stale + 1; log("S: " .. tostring(SC.spriteNameOf(o)) .. " at " .. at .. " drawn at " .. drawn) end
+            end
+        end
+    end end
+    ok(above == 0, "S: no carpentry_03 piece left above the ground around the site (" .. above .. ")")
+    ok(stale == 0, "S: every landed frame piece is drawn on its own square (" .. stale .. " not)")
+    PZTest.shot("site_after")
+    shotAt("site_after_day", 10983, 6674, 10992, 6684)
+end
+
+-- ---------------------------------------------------------------- Y: utility poles with street lamps (real map)
+-- User report 2026-11-15: sledging the foot of a utility pole near the construction site brought the pole top
+-- down but the street lamp on the pole stayed in the air. Map (mapcheck.md section 11):
+--   a  10954,6682: foot _88 z0, trunk _89 z1, top _93 z2; its lamp head _141 is at 10957,6685,2 (drawn on the
+--      pole: (+3,+3) one level up is the same spot on screen), not on the pole's square -> was left behind.
+--   b  10954,6659: lamp head _141 and strap _166 on the trunk square z1, another strap _166 at the foot (z0): the
+--      strap at z0 was a piece of the pole "on the ground" -> the whole pole stayed up.
+--   c  10954,6636: grass (blends_grassoverlays_01_52) at the foot held the pole up; lamp head at 10957,6639,2.
+--   d  11197,6744 (a second trip): foot _94, trunk _95, top _92 in a fence line (fencing_01_32 on the foot square);
+--      the fence held the pole up (user decision 2026-11-15: a fence holds no utility pole).
+-- Expected after sledging each foot: trunk z0, top z1, the lamp head (if any) one level down with it.
+T.POLE_GROUPS = {
+    { at = { 10962, 6660 }, poles = {   -- east of the pole line, clear of the lamps' landing squares
+        { name = "a", x = 10954, y = 6682, foot = "_88", trunk = "_89", top = "_93", lamp = { 10957, 6685, 2 } },
+        { name = "b", x = 10954, y = 6659, foot = "_88", trunk = "_89", top = "_93", lamp = { 10954, 6659, 1 } },
+        { name = "c", x = 10954, y = 6636, foot = "_88", trunk = "_89", top = "_93", lamp = { 10957, 6639, 2 } },
+    } },
+    { at = { 11197, 6748 }, poles = {   -- south of the fence, on the street
+        { name = "d", x = 11197, y = 6744, foot = "_94", trunk = "_95", top = "_92", fence = "fencing_01_32" },
+    } },
+}
+
+local COM = "appliances_com_01"
+
+local function spriteCount(x, y, z, name)
+    local s = getCell():getGridSquare(x, y, z)
+    local objs = s and s:getObjects()
+    local n = 0
+    for i = 0, (objs and objs:size() or 0) - 1 do
+        if SC.spriteNameOf(objs:get(i)) == name then n = n + 1 end
+    end
+    return n
+end
+
+local function spriteObj(x, y, z, name)
+    local s = getCell():getGridSquare(x, y, z)
+    local objs = s and s:getObjects()
+    for i = 0, (objs and objs:size() or 0) - 1 do
+        if SC.spriteNameOf(objs:get(i)) == name then return objs:get(i) end
+    end
+    return nil
+end
+
+local function polesGo(g)
+    return function()
+        protect()
+        T.poles = { tries = 0, group = T.POLE_GROUPS[g] }
+        local at = T.poles.group.at
+        PZTest.teleport(at[1], at[2], 0)
+    end
+end
+
+function T.polesWait()
+    protect()
+    local loaded = true
+    for _, p in ipairs(T.poles.group.poles) do
+        if not spriteObj(p.x, p.y, 0, COM .. p.foot) then loaded = false end
+        if p.lamp and not getCell():getGridSquare(p.lamp[1], p.lamp[2], p.lamp[3]) then loaded = false end
+    end
+    if not loaded then
+        T.poles.tries = T.poles.tries + 1
+        if T.poles.tries < 60 then T.i = T.i - 1; return end
+        ok(false, "Y: pole squares not loaded after " .. T.poles.tries .. " tries")
+        T.poles.failed = true
+    end
+end
+
+function T.polesBefore()
+    if not T.poles or T.poles.failed then return end
+    for _, p in ipairs(T.poles.group.poles) do
+        local l = p.lamp
+        p.lampBefore = l and spriteCount(l[1], l[2], l[3], COM .. "_141") or 0
+        p.trunkBefore = spriteCount(p.x, p.y, 1, COM .. p.trunk)
+        p.topBefore = spriteCount(p.x, p.y, 2, COM .. p.top)
+        p.strap0 = spriteCount(p.x, p.y, 0, COM .. "_166")
+        p.strap1 = spriteCount(p.x, p.y, 1, COM .. "_166")
+        log(string.format("Y %s: trunk %d top %d lamp %d straps z0 %d z1 %d fence %s", p.name, p.trunkBefore,
+            p.topBefore, p.lampBefore, p.strap0, p.strap1, tostring(p.fence and spriteCount(p.x, p.y, 0, p.fence))))
+        ok(p.trunkBefore == 1 and p.topBefore == 1 and (not l or p.lampBefore == 1)
+            and (not p.fence or spriteCount(p.x, p.y, 0, p.fence) == 1), "Y " .. p.name .. ": map pieces as in the map check")
+    end
+    PZTest.shot("poles_before_" .. T.poles.group.poles[1].name)
+    for _, p in ipairs(T.poles.group.poles) do shotAt("pole_before_" .. p.name, p.x, p.y, p.x + 4, p.y + 2) end
+end
+
+function T.polesSledge()
+    if not T.poles or T.poles.failed then return end
+    protect()
+    for _, p in ipairs(T.poles.group.poles) do
+        local foot = spriteObj(p.x, p.y, 0, COM .. p.foot)
+        if foot then
+            pcall(function() T.destroy(foot) end)
+            if foot:getSquare() and foot:getSquare():getObjects():contains(foot) then foot:getSquare():transmitRemoveItemFromSquare(foot) end
+        end
+        ok(spriteObj(p.x, p.y, 0, COM .. p.foot) == nil, "Y " .. p.name .. ": foot removed")
+    end
+end
+
+function T.polesCheck()
+    if not T.poles or T.poles.failed then return end
+    for _, p in ipairs(T.poles.group.poles) do
+        local trunk0 = spriteCount(p.x, p.y, 0, COM .. p.trunk)
+        local top1 = spriteCount(p.x, p.y, 1, COM .. p.top)
+        log(string.format("Y %s: trunk z0 %d, top z1 %d, straps z0 %d z1 %d", p.name, trunk0, top1,
+            spriteCount(p.x, p.y, 0, COM .. "_166"), spriteCount(p.x, p.y, 1, COM .. "_166")))
+        ok(trunk0 == 1 and top1 == 1, "Y " .. p.name .. ": the pole came down one level")
+        local trunk1, top2 = spriteCount(p.x, p.y, 1, COM .. p.trunk), spriteCount(p.x, p.y, 2, COM .. p.top)
+        ok(trunk1 == 0 and top2 == 0, "Y " .. p.name .. ": nothing left at the old levels (trunk z1 " .. trunk1 .. ", top z2 " .. top2 .. ")")
+        for _, pc in ipairs({ { 0, p.trunk }, { 1, p.top } }) do
+            local o = spriteObj(p.x, p.y, pc[1], COM .. pc[2])
+            if o then
+                local at, drawn, same = renderInfo(o)
+                log("Y " .. p.name .. ": " .. pc[2] .. " at " .. at .. " drawn at " .. drawn)
+                ok(same, "Y " .. p.name .. ": " .. pc[2] .. " is drawn on its own square")
+            end
+        end
+        if p.lamp then
+            local l = p.lamp
+            local lampUp = spriteCount(l[1], l[2], l[3], COM .. "_141")
+            local lampDown = spriteCount(l[1], l[2], l[3] - 1, COM .. "_141")
+            log(string.format("Y %s: lamp at its level %d, one level down %d", p.name, lampUp, lampDown))
+            ok(lampUp == 0 and lampDown == 1, "Y " .. p.name .. ": the street lamp came down with it")
+        end
+        if p.strap1 > 0 then
+            ok(spriteCount(p.x, p.y, 1, COM .. "_166") == 0, "Y " .. p.name .. ": the strap on the trunk came down")
+        end
+        if p.fence then
+            ok(spriteCount(p.x, p.y, 0, p.fence) == 1, "Y " .. p.name .. ": the fence stays")
+        end
+    end
+    PZTest.shot("poles_after_" .. T.poles.group.poles[1].name)
+    for _, p in ipairs(T.poles.group.poles) do shotAt("pole_after_" .. p.name, p.x, p.y, p.x + 4, p.y + 2) end
+end
+T.polesGo1, T.polesGo2 = polesGo(1), polesGo(2)
+
+-- the test character's protection goes off after the last scene, whatever happened in it
+function T.protectionOff()
+    local pl = getPlayer()
+    pl:setGodMod(false); pl:setInvisible(false); pl:setZombiesDontAttack(false)
+    if pl.setGhostMode then pl:setGhostMode(false) end
+end
+
 T.stage, T.waited = "build", 0
 
 local stages = {
@@ -1276,6 +1658,24 @@ local stages = {
     { "vanilla demolish", T.vanillaDemolish },
     { "vanilla check", T.vanillaCheck },
     { "vanilla shot after", function() PZTest.shot("house_after") end },
+    { "site go S", T.siteGo },
+    { "site wait S", T.siteWait },
+    { "site before S", T.siteBefore },
+    { "site sledge walls S", T.siteSledgeWalls },
+    { "site check held S", T.siteCheckHeld },
+    { "site sledge posts S", T.siteSledgePosts },
+    { "site check S", T.siteCheck },
+    { "poles go Y", T.polesGo1 },
+    { "poles wait Y", T.polesWait },
+    { "poles before Y", T.polesBefore },
+    { "poles sledge Y", T.polesSledge },
+    { "poles check Y", T.polesCheck },
+    { "fence pole go Y", T.polesGo2 },
+    { "fence pole wait Y", T.polesWait },
+    { "fence pole before Y", T.polesBefore },
+    { "fence pole sledge Y", T.polesSledge },
+    { "fence pole check Y", T.polesCheck },
+    { "protection off", T.protectionOff },
 }
 
 function T.poll()

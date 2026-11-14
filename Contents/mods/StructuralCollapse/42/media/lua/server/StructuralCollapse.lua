@@ -43,12 +43,20 @@ SC.isStairs = isStairs
 
 -- posts by sprite (no WallSE flag on these). Map check 2026-11-10 (_devnotes/StructuralCollapse/mapcheck.md Q5):
 -- log posts under hunting stands, cabins and gazebos, scaffold frames, industrial frames, pylon feet, stair posts.
+-- 2026-11-15 (construction site 10977,6669..10990,6678, mapcheck.md §10): all upright posts carpentry_03_0..15
+-- (with or without braces; before only 3/7/11/15), the wall-frame corner post carpentry_02_103 (the corner of the
+-- frames carpentry_02_100..102), and not construction_01_22/23 (plywood sheets lying flat, solidfloor).
 local POLE_SPRITES = { walls_exterior_wooden_01_27 = true, carpentry_02_94 = true, carpentry_02_95 = true,
+    carpentry_02_103 = true,
     fixtures_stairs_01_14 = true, fixtures_railings_01_78 = true, industry_01_28 = true, industry_01_29 = true,
     industry_01_30 = true, industry_01_49 = true, electricity_pylon_176 = true, electricity_pylon_181 = true }
-for _, i in ipairs({ 3, 7, 11, 15, 16, 17, 18, 19, 43 }) do POLE_SPRITES["carpentry_03_" .. i] = true end
-for i = 16, 26 do POLE_SPRITES["construction_01_" .. i] = true end
+for i = 0, 19 do POLE_SPRITES["carpentry_03_" .. i] = true end
+POLE_SPRITES["carpentry_03_43"] = true
+for i = 16, 26 do
+    if i ~= 22 and i ~= 23 then POLE_SPRITES["construction_01_" .. i] = true end
+end
 for i = 48, 55 do POLE_SPRITES["construction_01_" .. i] = true end
+SC.POLE_SPRITES = POLE_SPRITES
 
 -- an object's sprite name (vanilla reads it the same way: objects made with IsoObject.new(sq, name) keep it
 -- in getSpriteName while their sprite has none)
@@ -500,6 +508,11 @@ local function placeObj(obj, dst, special, index)
     else
         if index then dst:AddTileObject(obj, index) else dst:AddTileObject(obj) end
     end
+    -- B42 IsoObject.render caches the object's screen position (sx/sy) and recomputes it only while sx == 0; the
+    -- chunk-texture pass resets it every time, the per-frame pass (translucent/faded objects, e.g. a utility pole
+    -- next to the player) does not, so a moved pole was still drawn at its old level (test shots 2026-11-15).
+    -- setRenderYOffset sets sx = 0 (decompiled 42.22.2 IsoObject.setRenderYOffset); the offset itself is kept.
+    if obj.setRenderYOffset and obj.getRenderYOffset then obj:setRenderYOffset(obj:getRenderYOffset()) end
     if isServer() then obj:transmitCompleteItemToClients() end
     triggerEvent("OnObjectAdded", obj)   -- vanilla does this after placing (global object systems re-register)
 end
@@ -1086,6 +1099,50 @@ end
 -- Their eaves don't drop alone: they are in the same layer as the roof resting on the walls.
 SC.ROOF_MIN_DROP_Z = 1
 
+-- Roof frames (2026-11-15, user report: the half-built house at 10977,6669..10990,6678 kept its roof frame up after
+-- every wall frame and post was gone). The rafters there are carpentry_03 timber with no roof property: trusses
+-- _64.._87 and the beams _40.._63 between them. As free pieces they stood on whatever was under any of them
+-- (litter, grass, the braced posts _5/_13). On level >= 1 they are a roof: trusses always, a beam when a truss is
+-- on its square or next to it (a beam with no truss is a ceiling beam or a deck joist: ceiling beams inside the gun
+-- store at 12087,6785 hang free; map check mapcheck.md §10). Posts in the list above stay posts.
+local FRAME_KIND = {}   -- sprite name -> "truss" | "beam" | false
+local function frameKind(o)
+    local n = spriteNameOf(o)
+    if not n then return nil end
+    local k = FRAME_KIND[n]
+    if k == nil then
+        k = false
+        local i = tonumber(string.match(n, "^carpentry_03_(%d+)$"))
+        if i and not POLE_SPRITES[n] then
+            if i >= 64 and i <= 87 then k = "truss" elseif i >= 40 and i <= 63 then k = "beam" end
+        end
+        FRAME_KIND[n] = k
+    end
+    return k or nil
+end
+SC.frameKind = frameKind
+
+local function hasTruss(sq)
+    if not sq then return false end
+    local objs = sq:getObjects()
+    for i = 0, objs:size() - 1 do
+        if frameKind(objs:get(i)) == "truss" then return true end
+    end
+    return false
+end
+
+local function isRoofFrame(o)
+    local k = frameKind(o)
+    if not k then return false end
+    local sq = o:getSquare()
+    if not sq or sq:getZ() < 1 then return false end
+    if k == "truss" then return true end
+    local x, y, z = sq:getX(), sq:getY(), sq:getZ()
+    return hasTruss(sq) or hasTruss(sqAt(x + 1, y, z)) or hasTruss(sqAt(x - 1, y, z))
+        or hasTruss(sqAt(x, y + 1, z)) or hasTruss(sqAt(x, y - 1, z))
+end
+SC.isRoofFrame = isRoofFrame
+
 local function isRoofObj(o)
     if instanceof(o, "IsoWorldInventoryObject") or isFloorObj(o) then return false end
     -- roof pieces flagged attachedN/W (roofs_accents_*, ~6k in roofs_01..05) are still roof; walls are not
@@ -1094,7 +1151,7 @@ local function isRoofObj(o)
     local t = o:getType()
     if t == IsoObjectType.WestRoofB or t == IsoObjectType.WestRoofM or t == IsoObjectType.WestRoofT then return true end
     local p = props(o)
-    return has(p, IsoFlagType.isEave) or (p ~= nil and p:has("RoofGroup"))
+    return has(p, IsoFlagType.isEave) or (p ~= nil and p:has("RoofGroup")) or isRoofFrame(o)
 end
 SC.isRoofObj = isRoofObj
 
@@ -1292,13 +1349,48 @@ function SC.onRoofLayer(o)
     return not (wn or ww)
 end
 
-local function standsOnSomething(x, y, z)
+-- Things hung on a wooden utility pole (2026-11-15, user report near 10954,6682: the pole top came down when its foot
+-- went, the street lamp on the pole stayed): lamp heads appliances_com_01_136..141 and pole straps _166/_167. They
+-- hold nothing up: a strap left at the foot (z0) made the whole pole "stand on the ground", and a lamp head never
+-- holds its pole. Map check mapcheck.md section 11.
+local function poleHangerIndex(o)
+    local n = spriteNameOf(o)
+    local i = n and tonumber(string.match(n, "^appliances_com_01_(%d+)$"))
+    if i and ((i >= 136 and i <= 141) or i == 166 or i == 167) then return i end
+    return nil
+end
+local function isPoleHanger(o) return poleHangerIndex(o) ~= nil end
+local function isLampHead(o) local i = poleHangerIndex(o); return i ~= nil and i <= 141 end
+SC.isPoleHanger, SC.isLampHead = isPoleHanger, isLampHead
+
+-- grass and ground cover (vegitation flag: blends_grassoverlays_*, vegetation_groundcover_*, bushes; not trees) is
+-- not something to stand on (judging from below only; the hanging rule's touchesSomething is unchanged): grass at a pole's foot (10954,6636) held the whole pole up, a tuft under the roof frame
+-- of the construction site held that (mapcheck.md sections 10, 11)
+local function isGroundCover(o)
+    return has(props(o), IsoFlagType.vegitation) and not instanceof(o, "IsoTree")
+end
+SC.isGroundCover = isGroundCover
+
+-- a fence piece (fencing_* sheets: fence walls and fence posts). A utility pole standing in a fence line is not held
+-- up by the fence (user decision 2026-11-15: 81 poles on fence squares come down when their foot goes); anything
+-- else still stands on a fence.
+local function isFence(o)
+    local n = spriteNameOf(o)
+    return n ~= nil and string.sub(n, 1, 8) == "fencing_"
+end
+SC.isFence = isFence
+
+-- something under (x,y,z) holds a free piece there. pole = the piece is a utility pole piece (fences don't count)
+local function standsOnSomething(x, y, z, pole)
     local s = sqAt(x, y, z - 1)
     if not s then return false end
     local objs = s:getObjects()
     for i = 0, objs:size() - 1 do
         local o = objs:get(i)
-        if not instanceof(o, "IsoWorldInventoryObject") and not isFloorObj(o) then return true end
+        if not instanceof(o, "IsoWorldInventoryObject") and not isFloorObj(o) and not isPoleHanger(o)
+            and not isGroundCover(o) and not (pole and isFence(o)) then
+            return true
+        end
     end
     return false
 end
@@ -1313,6 +1405,42 @@ local function freePieces(sq, sheets)
         if SC.isFreeObj(o) and (sheets == nil or sheets[sheetOf(o)]) then out[#out + 1] = o end
     end
     return out
+end
+
+local function anyOf(sq, pred)
+    local objs = sq and sq:getObjects()
+    for i = 0, (objs and objs:size() or 0) - 1 do
+        if pred(objs:get(i)) then return true end
+    end
+    return false
+end
+
+-- A lamp head drawn on a pole is often placed off the pole's square: the map puts it at (+3,+3) one level up (or
+-- (+1,+1), (+2,+2)), which draws at the same spot on screen (map: 10957,6685,2 on the pole at 10954,6682). Such a
+-- lamp and its pole are one object: the squares linked to member square (x,y,z) by that offset.
+SC.LAMP_OFFSET_MAX = 3
+local function lampLinks(x, y, z)
+    local out = {}
+    local here = sqAt(x, y, z)
+    if anyOf(here, SC.isPolePiece) then
+        for d = 1, SC.LAMP_OFFSET_MAX do for dz = 0, 2 do
+            if anyOf(sqAt(x + d, y + d, z + dz), isLampHead) then out[#out + 1] = { x + d, y + d, z + dz } end
+        end end
+    end
+    if anyOf(here, isLampHead) then
+        for d = 1, SC.LAMP_OFFSET_MAX do for dz = 0, 2 do
+            if z - dz >= 0 and anyOf(sqAt(x - d, y - d, z - dz), SC.isPolePiece) then out[#out + 1] = { x - d, y - d, z - dz } end
+        end end
+    end
+    return out
+end
+
+-- a member square whose pieces of the object are all pole hangers (straps, lamp heads)
+local function hangersOnly(sq, sheets)
+    local ps = freePieces(sq, sheets)
+    if #ps == 0 then return false end
+    for _, o in ipairs(ps) do if not isPoleHanger(o) then return false end end
+    return true
 end
 
 -- Free pieces of one big object (2026-11-10, map check: 94% of what stayed up is a piece of a factory tank, pylon
@@ -1380,9 +1508,24 @@ function SC.dropFree(x, y, z, attach)
                 if #freePieces(sqAt(nx, ny, nz), sheets) > 0 then queue[#queue + 1] = { nx, ny, nz } end
             end
         end end end
+        for _, l in ipairs(lampLinks(q[1], q[2], q[3])) do
+            local k = key(l[1], l[2], l[3])
+            if not seen[k] then
+                seen[k] = true
+                if #freePieces(sqAt(l[1], l[2], l[3]), sheets) > 0 then queue[#queue + 1] = l end
+            end
+        end
     end
     local isMember = {}
     for _, m in ipairs(members) do isMember[key(m[1], m[2], m[3])] = true end
+    -- pole hangers (straps, lamp heads) hold nothing up: squares of only those don't count when judging, unless
+    -- the object is nothing else
+    local hanging, solidCount = {}, 0
+    for _, m in ipairs(members) do
+        hanging[m] = hangersOnly(sqAt(m[1], m[2], m[3]), sheets)
+        if not hanging[m] then solidCount = solidCount + 1 end
+    end
+    if solidCount == 0 then hanging = {} end
     -- the smallest fall over the pieces; 0 = something holds it
     local drop, z0, z1 = nil, nil, nil
     for _, m in ipairs(members) do
@@ -1391,24 +1534,36 @@ function SC.dropFree(x, y, z, attach)
         local fall = 0
         if mz >= 1 and not isGroupTile(sqAt(mx, my, mz)) then
             fall = mz
+            local pole = anyOf(sqAt(mx, my, mz), SC.isPolePiece)
             for zb = mz - 1, 0, -1 do
                 if not isMember[key(mx, my, zb)] then
-                    if standsOnSomething(mx, my, zb + 1) then fall = mz - zb - 1; break end
+                    if standsOnSomething(mx, my, zb + 1, pole) then fall = mz - zb - 1; break end
                     local b = sqAt(mx, my, zb)
                     if b and b:getFloor() then fall = mz - zb; break end
                 end
             end
         end
-        drop = math.min(drop or fall, fall)
-        if drop == 0 then return false end
+        if not hanging[m] then
+            drop = math.min(drop or fall, fall)
+            if drop == 0 then return false end
+        end
     end
+    if not drop then return false end
     -- judged because something near it went: it stays while it still touches something
     if attach and touchesSomething(members, isMember, sheets) then return false end
-    -- one column entry per square, moving only this object's pieces on that level
-    local cols = {}
+    -- one column entry per square, moving only this object's pieces on that level (a strap left at ground level
+    -- stays where it is)
+    local cols, moving = {}, {}
     for _, m in ipairs(members) do
-        cols[#cols + 1] = { x = m[1], y = m[2], modes = { free = true }, sheets = sheets, levels = { [m[3]] = true } }
+        if m[3] - drop >= 0 then
+            cols[#cols + 1] = { x = m[1], y = m[2], modes = { free = true }, sheets = sheets, levels = { [m[3]] = true } }
+            moving[#moving + 1] = m
+        end
     end
+    if #cols == 0 then return false end
+    members = moving
+    z0, z1 = nil, nil
+    for _, m in ipairs(members) do z0, z1 = math.min(z0 or m[3], m[3]), math.max(z1 or m[3], m[3]) end
     SC.jobs[#SC.jobs + 1] = { loose = true, free = true, tiles = {}, z = z0, top = z1, cols = cols, lz = z0,
         drop = drop, hit = {}, members = members, ox = x, oy = y,
         report = { moved = 0, pushed = 0, broken = 0, bodies = 0, hit = 0 }, ticks = 0, workMs = 0, maxTickMs = 0 }

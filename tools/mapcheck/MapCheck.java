@@ -24,7 +24,7 @@ import java.util.*;
  *   -Dcells=<regex on X_Y>    only those cells (testing)
  *   -Dprogress=<file>         append a progress line every 500 cells
  *   -Drules=v1                the first rules (floor groups of group tiles only). Default v2 = the mod as of
- *                             2026-11-10 evening: structures of nodes f/N/W/P (floor-floor, wall-wall at end points,
+ *                             2026-11-10 evening (+ 2026-11-15 posts and roof frames): structures of nodes f/N/W/P (floor-floor, wall-wall at end points,
  *                             floor-wall, post-wall; a structure stands while any node rests on something), garage /
  *                             truck doors are walls, longer POLE_SPRITES list, flat roofs (solidfloor + RoofGroup) are
  *                             roof pieces not floors, attached roof pieces are roof, a ceiling at z-1 >= 1 holds a roof
@@ -33,6 +33,11 @@ import java.util.*;
  *                             something, wires, things on a roof square; orphans_*.tsv = what stays up, orphans_list.tsv =
  *                             each one with what is around it, floating_by_sheet.tsv)
  *   -Dwires=<regex>           also dump every placement of matching sprites (wire_placements.tsv; see wires.py)
+ *   -Ddump=x0,y0,x1,y1        only print every square in that box (all levels: sprites with the rule bits F floor, S
+ *                             stairs, wN/wW wall edges, P post, R roof, h halfheight, ov overlay; -Dprops=1 adds the
+ *                             tile flags and properties) and stop
+ *   -Dcols=<file>             only write cols.tsv: every square (all levels) of the x y columns listed in the file,
+ *                             each object as name:code (F floor, V ground cover, o overlay, x other) and stop (polesim.py)
  *
  * Output (out dir): summary.txt, floor_groups.tsv (v2: one row per structure, size = nodes, node counts by kind),
  * roof_layers.tsv, zero_support.tsv, unsupported_roofs.tsv, largest.tsv, defs_*.tsv. "probe x,y,z": print the
@@ -66,8 +71,12 @@ public class MapCheck {
         if (V2) {   // StructuralCollapse.lua POLE_SPRITES (2026-11-10 evening)
             POLE_SPRITES.addAll(List.of("fixtures_stairs_01_14", "fixtures_railings_01_78", "industry_01_28", "industry_01_29",
                 "industry_01_30", "industry_01_49", "electricity_pylon_176", "electricity_pylon_181"));
-            for (int i : new int[]{3, 7, 11, 15, 16, 17, 18, 19, 43}) POLE_SPRITES.add("carpentry_03_" + i);
-            for (int i = 16; i <= 26; i++) POLE_SPRITES.add("construction_01_" + i);
+            // 2026-11-15: all upright posts carpentry_03_0..15, the frame corner post carpentry_02_103; not the flat
+            // plywood sheets construction_01_22/23 (mapcheck.md section 10)
+            for (int i = 0; i <= 19; i++) POLE_SPRITES.add("carpentry_03_" + i);
+            POLE_SPRITES.add("carpentry_03_43");
+            POLE_SPRITES.add("carpentry_02_103");
+            for (int i = 16; i <= 26; i++) if (i != 22 && i != 23) POLE_SPRITES.add("construction_01_" + i);
             for (int i = 48; i <= 55; i++) POLE_SPRITES.add("construction_01_" + i);
         }
     }
@@ -168,6 +177,21 @@ public class MapCheck {
     static final int G = 1, R = 2, ST = 4, EW = 8, EN = 16, P = 32, HALF = 64, SOLID = 128;
 
     static final Map<String, Integer> OBITS = new HashMap<>();
+
+    // StructuralCollapse.lua frameKind / isRoofFrame (2026-11-15): carpentry_03 roof frames on level >= 1 are roof:
+    // trusses _64.._87 always, beams _40.._63 when a truss is on the square or a 4-neighbour (pass1Cell sets R)
+    static final Map<String, Integer> FRAME = new HashMap<>();
+    static int frameKind(String name) {   // 1 truss, 2 beam
+        Integer c = FRAME.get(name);
+        if (c != null) return c;
+        int r = 0;
+        if (V2 && name.startsWith("carpentry_03_") && !POLE_SPRITES.contains(name)) {
+            int i = Integer.parseInt(name.substring(13));
+            if (i >= 64 && i <= 87) r = 1; else if (i >= 40 && i <= 63) r = 2;
+        }
+        FRAME.put(name, r);
+        return r;
+    }
 
     static int objBits(String name) {
         Integer c = OBITS.get(name);
@@ -390,14 +414,16 @@ public class MapCheck {
         if (zmax < zmin) return;
         int levels = zmax + 1;
         byte[][] lv = new byte[levels][];
+        byte[][] fr = new byte[levels][];   // roof frames on the square: 1 truss, 2 beam
         int[] tb = new int[h.tiles.length];
         for (int i = 0; i < tb.length; i++) tb[i] = sqBits(objBits(h.tiles[i]));
         readPack(h, pack, (gx, gy, z, room, objs, n) -> {
             if (z < 0) return;
             squaresRead++;
             objectsRead += n;
-            int bits = 0;
-            for (int i = 0; i < n; i++) bits |= tb[objs[i]];
+            int bits = 0, fk = 0;
+            for (int i = 0; i < n; i++) { bits |= tb[objs[i]]; if (z >= 1) fk |= frameKind(h.tiles[objs[i]]); }
+            if (fk != 0) { if (fr[z] == null) fr[z] = new byte[65536]; fr[z][gx * 256 + gy] = (byte) fk; }
             for (int i = 0; i < n; i++) {
                 long[] c = PLACED.computeIfAbsent(h.tiles[objs[i]], q -> new long[3]);
                 if (z == 0) c[0]++; else { c[1]++; if ((bits & G) != 0) c[2]++; }
@@ -406,6 +432,24 @@ public class MapCheck {
             if (lv[z] == null) lv[z] = new byte[65536];
             lv[z][gx * 256 + gy] = (byte) bits;
         });
+        for (int z = 1; z < levels; z++) {
+            if (fr[z] == null) continue;
+            for (int x = 0; x < 256; x++) for (int y = 0; y < 256; y++) {
+                int f = fr[z][x * 256 + y];
+                if (f == 0) continue;
+                boolean truss = (f & 1) != 0;
+                if (!truss) {
+                    int[][] d = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+                    for (int[] dd : d) {
+                        int nx = x + dd[0], ny = y + dd[1];
+                        if (nx >= 0 && ny >= 0 && nx < 256 && ny < 256 && fr[z][nx * 256 + ny] != 0 && (fr[z][nx * 256 + ny] & 1) != 0) truss = true;
+                    }
+                }
+                if (!truss) continue;
+                if (lv[z] == null) lv[z] = new byte[65536];
+                lv[z][x * 256 + y] |= R;
+            }
+        }
         boolean[] upper = new boolean[levels + 1];
         for (int z = 1; z < levels; z++) {
             if (lv[z] == null) continue;
@@ -663,6 +707,67 @@ public class MapCheck {
             "tiledefinitions_b42chunkcaching.tiles", "tiledefinitions_noiseworks.patch.tiles", "jumbo_trees_big.tiles", "jumbo_trees.tiles"})
             loadTdef(tdir.resolve(f));
         System.err.println("sprites " + SPR.size());
+        String dump = System.getProperty("dump");
+        if (dump != null) {
+            String[] a = dump.split(",");
+            int x0=Integer.parseInt(a[0]), y0=Integer.parseInt(a[1]), x1=Integer.parseInt(a[2]), y1=Integer.parseInt(a[3]);
+            Set<String> cells = new TreeSet<>();
+            for (int x = x0; x <= x1; x += 1) for (int y = y0; y <= y1; y += 1) cells.add(Math.floorDiv(x,256)+"_"+Math.floorDiv(y,256));
+            for (String c : cells) {
+                Header h = header(mapDir.resolve(c + ".lotheader"));
+                readPack(h, mapDir.resolve("world_" + c + ".lotpack"), (gx, gy, z, room, objs, n) -> {
+                    int X = h.cx*256+gx, Y = h.cy*256+gy;
+                    if (X < x0 || X > x1 || Y < y0 || Y > y1) return;
+                    StringBuilder sb = new StringBuilder();
+                    sb.append(X).append('	').append(Y).append('	').append(z).append("	room=").append(h.roomAt(gx,gy,z)>=0 ? h.roomName[h.roomAt(gx,gy,z)] : "-");
+                    for (int i = 0; i < n; i++) {
+                        String nm = h.tiles[objs[i]];
+                        int ob = objBits(nm);
+                        Spr sp = SPR.get(nm);
+                        sb.append('	').append(nm).append('[');
+                        if ((ob&O_FLOOR)!=0) sb.append("F");
+                        if ((ob&O_STAIRS)!=0) sb.append("S");
+                        if ((ob&O_WN)!=0) sb.append("wN");
+                        if ((ob&O_WW)!=0) sb.append("wW");
+                        if ((ob&O_POLE)!=0) sb.append("P");
+                        if ((ob&O_ROOF)!=0) sb.append("R");
+                        if ((ob&O_HALF)!=0) sb.append("h");
+                        if ((ob&O_SKIP)!=0) sb.append("ov");
+                        if ((ob&O_DEFINED)==0) sb.append("UNDEF");
+                        if (sp != null && System.getProperty("props") != null) { sb.append(' ').append(sp.t()).append(' '); for (int f = sp.flags.nextSetBit(0); f >= 0; f = sp.flags.nextSetBit(f+1)) sb.append(FLAG_NAMES[f]).append(','); sb.append(sp.props.keySet()); }
+                        sb.append(']');
+                    }
+                    System.out.println(sb);
+                });
+            }
+            return;
+        }
+        if (System.getProperty("cols") != null) {
+            Set<Long> want = new HashSet<>(); Set<String> cellsW = new TreeSet<>();
+            for (String l : Files.readAllLines(Paths.get(System.getProperty("cols")))) {
+                String[] a = l.trim().split("\s+"); if (a.length < 2) continue;
+                int x = Integer.parseInt(a[0]), y = Integer.parseInt(a[1]);
+                want.add(((long) x << 32) | (y & 0xffffffffL)); cellsW.add(Math.floorDiv(x,256)+"_"+Math.floorDiv(y,256));
+            }
+            try (PrintWriter w = new PrintWriter(Files.newBufferedWriter(out.resolve("cols.tsv")))) {
+                for (String c : cellsW) {
+                    if (!Files.exists(mapDir.resolve(c + ".lotheader"))) continue;
+                    Header h = header(mapDir.resolve(c + ".lotheader"));
+                    readPack(h, mapDir.resolve("world_" + c + ".lotpack"), (gx, gy, z, room, objs, n) -> {
+                        int X = h.cx*256+gx, Y = h.cy*256+gy;
+                        if (!want.contains(((long) X << 32) | (Y & 0xffffffffL))) return;
+                        StringBuilder sb = new StringBuilder(); sb.append(X).append('	').append(Y).append('	').append(z);
+                        for (int i = 0; i < n; i++) {
+                            String nm = h.tiles[objs[i]]; int ob = objBits(nm); Spr sp = SPR.get(nm);
+                            String code = ((ob&O_SKIP)!=0) ? "o" : ((ob&O_FLOOR)!=0) ? "F" : (sp != null && sp.f("vegitation") && sp.type != TYPE.get("tree")) ? "V" : "x";
+                            sb.append('	').append(nm).append(':').append(code);
+                        }
+                        w.println(sb);
+                    });
+                }
+            }
+            return;
+        }
         String only = System.getProperty("cells");
         try (var s = Files.list(mapDir)) {
             s.filter(p -> p.toString().endsWith(".lotheader")).forEach(p -> {

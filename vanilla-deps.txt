@@ -1,5 +1,5 @@
 # StructuralCollapse: vanilla dependencies (format: _guide/README.md "9. 게임 업데이트 대응")
-# checked: 42.22.2 (2026-11-10: single-player pzt, all scenes and a save round trip pass; API read from 42.21.0 decompiled source)
+# checked: 42.22.2 (2026-11-15: single-player pzt runs 072729, 074440, 080750, SCTest 186 pass, pictures checked (utility poles a-d, construction site in daylight); post list, roof frames, pole hangers from the 42.22.2 tile definitions and map; 2026-11-10: single-player pzt, all scenes and a save round trip pass; API read from 42.21.0 decompiled source)
 # Mod file: SC = Contents/mods/StructuralCollapse/42/media/lua/server/StructuralCollapse.lua
 #
 # Riskiest (break silently):
@@ -16,6 +16,7 @@ event	triggerEvent OnObjectAdded	SC placeObj; vanilla ISMoveableSpriteProps does
 java-call	IsoGridSquare:transmitRemoveItemFromSquare(obj, false)	SC removeObj; SP = RemoveTileObject(obj,false), server = packet + removeItemFromMap
 java-call	IsoGridSquare:AddTileObject / AddSpecialObject (obj[, index])	SC placeObj; special objects (doors, windows, IsoThumpable) go back to specialObjects
 java-call	IsoObject:transmitCompleteItemToClients()	SC placeObj, server only
+java-call	IsoObject:setRenderYOffset(getRenderYOffset())	SC placeObj: resets the cached screen position sx (42.22.2 IsoObject.render recomputes sx/sy only while sx == 0 outside the chunk-texture pass; without it a moved pole or frame piece was drawn at its old level, 2026-11-15)
 java-call	IsoObject:setSquare, getSpriteGridObjectsIncludingSelf, getContainerCount/ByIndex, isTableSurface, isTableTopObject, getType, getNorth	SC
 java-call	ItemContainer:setSourceGrid, getItems, removeAllItems, removeItemsFromProcessItems	SC
 java-call	IsoGridSquare:getFloor, getObjects, getSpecialObjects, getStaticMovingObjects, getVehicleContainer, isBlockedTo, AddWorldInventoryItem(item,x,y,z,true), AddWorldInventoryItem(type,x,y,z)	SC
@@ -26,6 +27,8 @@ lua-call	ISMoveableSpriteProps.new(sprite).canScrap/material/material2/material3
 lua-call	ISMoveableDefinitions:getInstance().getScrapDefinition(mat) -> returnItems/returnItemsStatic {returnItem, maxAmount, chancePerRoll}	shared/Moveables/ISMoveableDefinitions.lua:160
 lua-call	buildUtil.getStairObjects(obj, true)	server/BuildingObjects/ISBuildUtil.lua:495
 data	walls_exterior_wooden_01_27 (WoodenPole / wall corner), carpentry_02_94/95 (stair pillars)	SC POLE_SPRITES; SpriteConfig has no public isPole()
+data	posts by sprite (no WallSE): carpentry_03_0..19 and _43 (_0.._15 upright log posts, braced or not), carpentry_02_103 (corner post of the wall frames carpentry_02_100..102), construction_01_16..21/24..26/48..55 (scaffold frames; not _22/_23: flat plywood, solidfloor)	SC POLE_SPRITES (2026-11-15, construction site 10977,6669; pictures from Tiles2x.pack / Tiles2x.floor.pack)
+data	roof frames carpentry_03_64..87 (trusses) and _40..63 (beams at the foot of the tile), no tile properties at all	SC frameKind / isRoofFrame: on z>=1 a truss is roof, a beam is roof when a truss is on its square or a 4-neighbour (2026-11-15)
 assume	player-built drops: 50% per build material	vanilla ISBuildingObject.onDestroy (server/BuildingObjects/ISBuildingObject.lua:39)
 assume	zombies cannot thump plain map walls	IsoObject.getThumpableFor returns null unless moved furniture / breakable fence
 java-call	BodyPart:AddDamage, setCut; BodyDamage:getBodyPart(BodyPartType.Head); BodyPartType.ToIndex	SC hitBelow (players)
@@ -43,6 +46,9 @@ assume	IsoAnimal extends IsoPlayer	SC hitBelow checks IsoAnimal first
 assume	the sledgehammer cursor only works on the player own level (ISDestroyStuffAction range check is x/y only)	why level-1 roofs drop when their layer has no support
 data	garage/truck doors: IsoDoor tiles with WallN/WallW (walls_garage_01/02_*, industry_trucks_01_32..37, 42 types)	SC wallEdges counts them as walls (decided 2026-11-10)
 data	utility poles appliances_com_01_88..95 (CanScrap, Material Log; not IsMoveAble), wires _96..135 and _143..147 (no properties)	SC breakWires; map check 2026-11-10 mapcheck.md section 8
+data	things hung on a utility pole: lamp heads appliances_com_01_136..141 (_141 is a lightswitch tile with streetlight), straps _166/_167; a lamp head is often placed at (+1,+1), (+2,+2) or (+3,+3) from the pole, 0..2 levels up (draws on the pole)	SC poleHangerIndex / lampLinks: hangers hold nothing up, a lamp is one object with its pole (2026-11-15, map 10954,6682)
+data	IsoFlagType.vegitation on ground cover (blends_grassoverlays_*, vegetation_groundcover_*, bushes; map objects, not overlays); IsoTree excluded	SC isGroundCover: not something a free piece stands on (2026-11-15)
+data	fence sheets fencing_* (fence walls WallN/WTrans + Hoppable, fence posts); 77+4 utility poles stand on a fence square	SC isFence: no support for a utility pole piece in dropFree / standsOnSomething (user decision 2026-11-15); other free pieces still stand on fences
 data	high-voltage pylons electricity_pylon_0..71 (tower: legs z0, body z1..z4, arms z5..z7; Metal, no CanScrap), lines _72..175 and _177..180 at z>=1 (_176/_181 are posts)	SC breakWires kind "pylon": nothing while a z0 leg (_0..11) is left; the last leg going removes the tower pieces and breaks the lines; spans end within 3 squares of the next tower; map check 2026-11-10
 data	Base.ElectricWire	SC WIRE_ITEM, dropped when wire spans break
 
