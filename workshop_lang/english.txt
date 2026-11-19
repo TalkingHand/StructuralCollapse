@@ -1,0 +1,50 @@
+In vanilla Build 42 you can sledgehammer every wall of a ground floor and the upper floors keep floating in the air. With Structural Collapse, when nothing is left holding an upper floor up, that floor and everything above it come down one level, keeping their shape.
+
+[b]One support left anywhere under a structure holds the whole thing. Only a structure with nothing at all under it comes down.[/b]
+
+[h2]What holds a floor up[/h2]
+[list]
+[*][b]Supports:[/b] walls (door and window frames, garage and truck doors included), pillars and stairs on the level below.
+[*][b]One structure:[/b] an upper floor with its walls and pillars counts as one piece, so a single support anywhere under it is enough.
+[*][b]Roofs:[/b] a roof with no wall, floor, ceiling or roof under it drops one level too. The bare roof frame of a half-built house counts as a roof.
+[/list]
+
+[h2]When it comes down[/h2]
+[list]
+[*][b]Floors:[/b] the floor that lands stays; the one below breaks and drops its materials.
+[*][b]Furniture:[/b] furniture that would overlap moves to the nearest free tile without passing through walls. With no room, it breaks and drops its contents and materials.
+[*][b]Underneath:[/b] players are hit on the head (helmets help), zombies are killed (with Tough zombies about a third survive, knocked down), animals are hurt and vehicles lose condition.
+[*][b]Falling with it:[/b] corpses and items come down too, and a car parked on an upper floor falls when the floor goes.
+[*][b]Order:[/b] big floors come down over several ticks, nearest to the removed support first.
+[/list]
+
+[h2]Other things that fall[/h2]
+[list]
+[*][b]Free-standing pieces:[/b] street light heads, sign tops, billboards, tanks and lattice towers fall when what they stand on is removed. Pieces of one object fall together.
+[*][b]Hanging objects:[/b] ceiling lights and signs on a balcony edge fall when what they hang on goes.
+[*][b]Utility poles:[/b] sledgehammering the foot of a wooden utility pole brings the pole down with the street lamp on it (a fence does not hold it up) and breaks the wires hanging on it, which leaves some Electrical Wire.
+[*][b]Pylons:[/b] a high-voltage pylon stands while any of its legs is left. When the last leg goes, the tower falls and its lines break.
+[*][b]Floor tiles:[/b] dismantling one tile of an upper floor drops what stood on it, and a part cut off from every support comes down.
+[/list]
+
+[h2]Dismantle roofs[/h2]
+Vanilla roofs cannot be dismantled. Right-click a roof piece on your own level (climb up by stairs or a ladder, or bring the roof down first) and choose [b]Dismantle roof[/b]. You need a hammer. Each piece gives back, by chance, some of what it was made of:
+[list]
+[*][b]Shingle roofs:[/b] Nails, Plank, Scrap Wood
+[*][b]Wooden board roofs:[/b] Nails, Plank
+[*][b]Sheet metal roofs:[/b] Steel Sheet - Small, Scrap Metal
+[*][b]Flat roofs and trims:[/b] Scrap Wood
+[/list]
+Carpentry (Welding for metal roofs) raises the chances. The rest of the roof is then judged like any removed roof piece.
+
+[h2]Compatibility[/h2]
+[list]
+[*]Lua only, no vanilla files replaced. The collapse runs where the world is simulated (single player, or the server in multiplayer); the roof menu is client side.
+[*]Checks run only when something is removed, so nothing is scanned while you just play.
+[*]Safe to add to an existing save: vanilla buildings only move when you remove their supports. A collapse cut off by saving finishes after loading.
+[*]Multiplayer works (checked in play). The automated tests run in single player.
+[/list]
+
+Source: https://github.com/TalkingHand/StructuralCollapse
+
+[url=https://ko-fi.com/talkinghands2285][img]https://raw.githubusercontent.com/TalkingHand/StructuralCollapse/main/art/kofi_button.png[/img][/url]
