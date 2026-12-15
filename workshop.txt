@@ -1,6 +1,6 @@
 version=1
 id=3837209498
-title=[42.22.2] Structural Collapse
+title=[42.23.0] Structural Collapse
 description=In vanilla Build 42 you can sledgehammer every wall of a ground floor and the upper floors keep floating in the air. With Structural Collapse, when nothing is left holding an upper floor up, that floor and everything above it come down one level, keeping their shape.
 description=
 description=[b]One support left anywhere under a structure holds the whole thing. Only a structure with nothing at all under it comes down.[/b]

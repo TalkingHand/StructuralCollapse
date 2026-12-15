@@ -965,9 +965,16 @@ local function handleEntry(job, p)
                 return true
             end
         end
+        local src = o:getSquare()
         SC.hitBelow(job, dst, "falling floor")
         SC.moveObj(o, dst, 0)
         report.moved = report.moved + 1
+        -- a car standing on this floor: its physics sleeps 3.5 s after it stops (BaseVehicle.update) and nothing
+        -- wakes it when the floor goes, so it would hang in the air. Wake it so it falls with the floor.
+        local rider = src and vehicleAt(src)
+        if rider and rider.isPhysicsActive and not rider:isPhysicsActive() then
+            pcall(function() rider:setPhysicsActive(true) end)
+        end
     elseif p.ord == 3 or p.ord == 4 then
         -- edge objects: if the falling side carries a wall and the same edge below has one, the lower edge breaks
         local e = edgeOf(o)

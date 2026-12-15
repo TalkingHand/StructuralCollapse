@@ -1,5 +1,5 @@
 # StructuralCollapse: vanilla dependencies (format: _guide/README.md "9. 게임 업데이트 대응")
-# checked: 42.22.2 (2026-11-15: single-player pzt runs 072729, 074440, 080750, SCTest 186 pass, pictures checked (utility poles a-d, construction site in daylight); post list, roof frames, pole hangers from the 42.22.2 tile definitions and map; 2026-11-10: single-player pzt, all scenes and a save round trip pass; API read from 42.21.0 decompiled source)
+# checked: 42.23.0 (single player pzt run 145351, combined client _alltest, 2026-12-15: 186 PASS, 0 FAIL; static: vanilla diff 42.22.2→42.23.0, precheck). Before: 42.22.2 (2026-11-15: single-player pzt runs 072729, 074440, 080750, SCTest 186 pass, pictures checked (utility poles a-d, construction site in daylight); post list, roof frames, pole hangers from the 42.22.2 tile definitions and map; 2026-11-10: single-player pzt, all scenes and a save round trip pass; API read from 42.21.0 decompiled source)
 # Mod file: SC = Contents/mods/StructuralCollapse/42/media/lua/server/StructuralCollapse.lua
 #
 # Riskiest (break silently):
@@ -59,3 +59,4 @@ event	OnFillWorldObjectContextMenu(playerNum, context, worldobjects, test)	RM
 java-call	ItemContainer:containsTagEval / getFirstTagEvalRecurse with ItemTag.HAMMER; IsoGameCharacter:getPerkLevel(Perks.Woodwork / MetalWelding / Strength); IsoObject:getProperties():has/get("RoofGroup"), getObjectIndex	RD RM
 data	roof sheets roofs_01..05 (two roofs each, RoofGroup odd = first), roofs_30_01..10, roofs_shallow_01, roofs_accents_*, roofs_burnt_*: kinds by picture (shingle/wood/metal/flat/trim)	RD A.kindOf
 data	Base.Nails, Base.Plank, Base.UnusableWood, Base.SmallSheetMetal, Base.ScrapMetal, Base.Hammer	RD drops; test
+java-call	BaseVehicle:isPhysicsActive(), setPhysicsActive(true)	SC floor drop: wake a car on a falling floor; BaseVehicle.update puts a stopped car's physics to sleep after 3.5 s and removing the floor does not wake it (2026-12-15, test U)

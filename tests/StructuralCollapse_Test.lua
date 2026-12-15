@@ -1697,3 +1697,62 @@ function T.poll()
     PZTest.step("wait 20")
     PZTest.step("lua StructuralCollapseTest.poll()")
 end
+
+-- 42.23.0 diagnosis (run after the vanilla stage): which node still counts as supported, and what stands under it
+function T.vanillaDiag()
+    if not T.house then log("diag: no house"); return end
+    local t1 = T.house.tiles[1]
+    local st = SC.bfsStart(t1.x, t1.y, 1, {}, nil)
+    if not st then log("diag: nofloor at the first tile"); return end
+    local res = SC.bfsStep(st, nil)
+    local n = st.nodes[#st.nodes]
+    log("diag: result " .. tostring(res) .. " visited " .. #st.nodes .. " last node " .. tostring(n and n.k) .. " " .. tostring(n and n.x) .. "," .. tostring(n and n.y))
+    if not n then return end
+    for dx = -1, 1 do for dy = -1, 1 do
+        local s = getCell():getGridSquare(n.x + dx, n.y + dy, 0)
+        if s then
+            local objs = s:getObjects()
+            local names = {}
+            for i = 0, objs:size() - 1 do
+                local o = objs:get(i)
+                local spr = o:getSprite() and o:getSprite():getName() or "?"
+                names[#names + 1] = spr .. (SC.isSupport(o) and "[S]" or "") .. "(" .. tostring(o:getObjectName()) .. ")"
+            end
+            log("diag z0 " .. (n.x + dx) .. "," .. (n.y + dy) .. ": " .. table.concat(names, " "))
+        end
+    end end
+    local s1 = getCell():getGridSquare(n.x, n.y, 1)
+    if s1 then
+        local objs = s1:getObjects(); local names = {}
+        for i = 0, objs:size() - 1 do local o = objs:get(i); names[#names + 1] = (o:getSprite() and o:getSprite():getName() or "?") end
+        log("diag z1 " .. n.x .. "," .. n.y .. ": " .. table.concat(names, " "))
+    end
+end
+
+-- 42.23.0 diagnosis: R again with the harness protection off (42.23.0 ghost mode = invisible)
+function T.playerHitDiag()
+    local pl = getPlayer()
+    PZTestUnprotect = true
+    pl:setInvisible(false); pl:setGodMod(false)
+    pl:getBodyDamage():RestoreToFullHealth()
+    local head = pl:getBodyDamage():getBodyPart(BodyPartType.Head)
+    local before = head:getHealth()
+    head:AddDamage(10)
+    log("diag: AddDamage(10) visible, no god mode: head " .. before .. " -> " .. head:getHealth())
+    pl:setInvisible(true)
+    pl:getBodyDamage():RestoreToFullHealth()
+    before = head:getHealth()
+    head:AddDamage(10)
+    log("diag: AddDamage(10) invisible: head " .. before .. " -> " .. head:getHealth())
+    pl:getBodyDamage():RestoreToFullHealth()
+    PZTestUnprotect = nil
+end
+
+-- 42.23.0 diagnosis: the z1 car over the removed floor
+function T.carDiag()
+    local c = T.carUp
+    if not c then log("diag: no car"); return end
+    log("diag: car z " .. c:getZ() .. " physics active " .. tostring(c:isPhysicsActive()) .. " square " .. tostring(c:getSquare() and c:getSquare():getZ()))
+    local s = c:getSquare()
+    if s then log("diag: car square floor " .. tostring(s:getFloor() ~= nil)) end
+end
