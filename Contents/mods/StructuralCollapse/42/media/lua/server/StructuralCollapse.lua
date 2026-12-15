@@ -600,6 +600,118 @@ local function vehicleAt(sq)
 end
 SC.vehicleAt = vehicleAt
 
+-- ---------------------------------------------------------------- cars on a falling floor
+-- Single player: a stopped car's physics sleeps 3.5 s after it stops (BaseVehicle.update) and nothing wakes it when
+-- the floor goes; setPhysicsActive(true) lets it fall (test U).
+-- Multiplayer server: the server runs no vehicle physics (BaseVehicle.setPhysicsActive skips Bullet on a server); an
+-- undriven car is "auth=Server static=true" and its place only changes from a client's physics packets. So the car's
+-- physics is handed to the nearest player's client the way vanilla does when a player takes a car
+-- (BaseVehicle.authorizationChanged(player) = auth Local for that player): the server's next VehicleUpdate carries the
+-- authorization, that client wakes the car (setNetPlayerAuthorization -> setPhysicsActive(true)), lets it fall and
+-- sends VehiclePhysics packets, from which the server takes x/y/z. When the car has landed (or after
+-- SC.CAR_HANDBACK_MS) authorizationChanged(nil) gives it back to the server. (authorizationServerCollide, the bump
+-- path, takes a Java short, which Lua numbers do not convert to: "expected argument of type short, got Double".)
+-- With nobody near, or when that client did not bring the car down (a client only simulates a car with all chunks
+-- around it loaded: a car 48 squares from the player stayed up, 2026-12-15), the server moves the car down itself
+-- (setWorldTransform: on a server only the stored transform changes, which the server's position follows) and tells
+-- the clients to move their copy the same way (server command "carDown", StructuralCollapse_CarDown.lua): the server
+-- never sends an undriven car's position to a client that already has the car.
+SC.CAR_PLAYER_RANGE = 30        -- squares: the nearest player this near gets the car to simulate
+SC.CAR_LANDED_MS = 3000         -- a car that reached its new level this long after the hand-over goes back
+SC.CAR_HANDBACK_MS = 6000       -- a car still with that client after this long goes back (falling takes under 2 s)
+SC.LEVEL_HEIGHT = 2.44949       -- one level in vehicle physics units (BaseVehicle: z = jniTransform.origin.y / 2.44949)
+SC.cars = {}                    -- [vehicle id] = { v, pid, sinceMs, level, drop }: cars handed to a client
+
+local function nearestPlayer(v)
+    local players = getOnlinePlayers()
+    if not players then return nil end
+    local best, bd = nil, SC.CAR_PLAYER_RANGE * SC.CAR_PLAYER_RANGE
+    for i = 0, players:size() - 1 do
+        local p = players:get(i)
+        if p and not p:isDead() then
+            local d = (p:getX() - v:getX()) ^ 2 + (p:getY() - v:getY()) ^ 2
+            if d <= bd then best, bd = p, d end
+        end
+    end
+    return best
+end
+
+-- a vehicle used as a table key came out twice from pairs() on the coop server (2026-12-15: the fallback moved one
+-- car down two levels), so cars are keyed by their vehicle id (-1 when none was given yet: then the object)
+function SC.carKey(v)
+    local id = v:getId()
+    if id and id >= 0 then return id end
+    return v
+end
+
+local function moveCarDown(v, drop)
+    local t = v:getWorldTransform(Transform.new())
+    t:getOrigin():add(0, -SC.LEVEL_HEIGHT * drop, 0)
+    local x, y, z = v:getX(), v:getY(), math.floor(v:getZ())
+    v:setWorldTransform(t)
+    if isServer() then sendServerCommand("StructuralCollapse", "carDown", { x = x, y = y, z = z, drop = drop }) end
+    log(string.format("car %s at %d,%d: moved down %d level(s) on the server", tostring(v:getScriptName()),
+        math.floor(x), math.floor(y), drop))
+end
+
+-- returns false only on a server with nobody near to simulate the car
+function SC.wakeCar(v, drop)
+    if not isServer() then
+        if v.isPhysicsActive and not v:isPhysicsActive() then pcall(function() v:setPhysicsActive(true) end) end
+        return true
+    end
+    if v:getDriver() then return true end   -- the driver's client simulates it
+    if not tostring(v:getAuthorizationDescription()):find("auth=Server", 1, true) then return true end   -- a client has it
+    local p = nearestPlayer(v)
+    if not p then return false end
+    local k = SC.carKey(v)
+    local c = SC.cars[k]
+    v:authorizationChanged(p)
+    SC.cars[k] = { v = v, pid = string.format("%d", p:getOnlineID()), sinceMs = getTimestampMs(),
+        level = c and c.level or math.floor(v:getZ()), drop = drop or 1 }
+    log(string.format("car %s at %d,%d,%d: physics handed to %s (floor fell)", tostring(v:getScriptName()),
+        math.floor(v:getX()), math.floor(v:getY()), math.floor(v:getZ()), tostring(p:getUsername())))
+    return true
+end
+
+-- the collapse is done: wake the cars once more; on a server with nobody near, move the car down by the floor's drop
+function SC.settleCars(job)
+    for _, r in pairs(job.riders) do
+        -- already down (it fell while the rest of the floor was still coming): nothing to do
+        if math.floor(r.v:getZ()) > r.level - r.drop and not SC.wakeCar(r.v, r.drop) and r.drop > 0 then
+            moveCarDown(r.v, r.drop)
+        end
+    end
+end
+
+-- give handed cars back to the server once they landed (or after SC.CAR_HANDBACK_MS); a car someone got into
+-- meanwhile stays theirs. A car that did not come down is moved down 1 s after the hand-back, so the client already
+-- has the car back as the server's (its physics off) when the "carDown" command moves its copy (2026-12-15: sent at
+-- the same moment, the client's copy stayed up)
+function SC.handBackCars()
+    local now = getTimestampMs()
+    for id, c in pairs(SC.cars) do
+        local v = c.v
+        local landed = math.floor(v:getZ()) <= c.level - c.drop
+        if c.backMs then
+            if now - c.backMs >= 1000 then
+                SC.cars[id] = nil
+                -- still on the level it stood on, over no floor: that client never simulated it
+                local sq = cell():getGridSquare(v:getX(), v:getY(), math.floor(v:getZ()))
+                if not landed and not v:getDriver() and c.drop > 0 and not (sq and sq:getFloor()) then
+                    moveCarDown(v, c.drop)
+                end
+            end
+        elseif (landed and now - c.sinceMs >= SC.CAR_LANDED_MS) or now - c.sinceMs >= SC.CAR_HANDBACK_MS then
+            local desc = tostring(v:getAuthorizationDescription())
+            if not v:getDriver() and desc:find("auth=Local ", 1, true) and desc:find("pid:(" .. c.pid .. ")", 1, true) then
+                v:authorizationChanged(nil)
+            end
+            if landed then SC.cars[id] = nil else c.backMs = now end
+        end
+    end
+end
+
 local function freeForFurniture(sq, reserved)
     if not sq or reserved[sq] then return false end
     if vehicleAt(sq) then return false end
@@ -969,11 +1081,12 @@ local function handleEntry(job, p)
         SC.hitBelow(job, dst, "falling floor")
         SC.moveObj(o, dst, 0)
         report.moved = report.moved + 1
-        -- a car standing on this floor: its physics sleeps 3.5 s after it stops (BaseVehicle.update) and nothing
-        -- wakes it when the floor goes, so it would hang in the air. Wake it so it falls with the floor.
+        -- a car standing on this floor would hang in the air: let it fall with the floor (SC.wakeCar)
         local rider = src and vehicleAt(src)
-        if rider and rider.isPhysicsActive and not rider:isPhysicsActive() then
-            pcall(function() rider:setPhysicsActive(true) end)
+        if rider then
+            job.riders = job.riders or {}
+            job.riders[SC.carKey(rider)] = { v = rider, drop = z - zb, level = z }
+            SC.wakeCar(rider, z - zb)
         end
     elseif p.ord == 3 or p.ord == 4 then
         -- edge objects: if the falling side carries a wall and the same edge below has one, the lower edge breaks
@@ -2040,6 +2153,7 @@ local function tick()
         if ms > job.maxTickMs then job.maxTickMs = ms end
         if done then
             table.remove(SC.jobs, 1)
+            if job.riders then SC.settleCars(job) end
             finishJob(job)
         end
         return   -- checks wait until no job is moving things
@@ -2050,6 +2164,7 @@ end
 
 local function onTick()
     if isClient() then return end
+    for _ in pairs(SC.cars) do pcall(SC.handBackCars); break end   -- Kahlua has no next()
     if #SC.jobs == 0 and #SC.queue == 0 and #SC.seeds == 0 and SC.bfs == nil and SC.pass == nil then return end
     local t0 = getTimestampMs()
     local ok, err = pcall(tick)

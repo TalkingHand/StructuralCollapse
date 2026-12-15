@@ -24,9 +24,9 @@ Checks happen only when an object is removed (no timed scans).
 ## Compatibility
 
 - Lua only, no vanilla files replaced. The collapse (`media/lua/server`) runs where the world is simulated: single player, or the server in multiplayer. The roof menu is in `media/lua/client`, the dismantle action in `media/lua/shared`.
-- Multiplayer: works (checked in play; the automated tests are single player).
+- Multiplayer: works (checked in play). Since 1.2.2 a car on a falling floor also falls in multiplayer: the server lets the nearest player's game (within 30 squares) simulate the fall, or moves the car down itself and tells the clients (`media/lua/client/StructuralCollapse_CarDown.lua`). Checked on a hosted server (build 42.23.0, 48 checks, 0 FAIL); the other automated tests are single player.
 - Safe to add to an existing save: vanilla buildings only move when you remove their supports. Removing the mod keeps what already came down where it is (emptied upper squares count as indoor rooms again after loading).
-- Checked on build 42.23.0 (single player, 186 checks, 0 FAIL, 2026-12-15). Vanilla code it relies on: `vanilla-deps.txt`.
+- Checked on build 42.23.0 (single player, 186 checks, 0 FAIL; hosted multiplayer car drop, 48 checks, 0 FAIL; 2026-12-15). Vanilla code it relies on: `vanilla-deps.txt`.
 
 ## Testing
 
@@ -37,7 +37,11 @@ PZT_STEPS="wait 120;lua StructuralCollapseTest.persistStart();wait 40" bash ../P
 PZT_STEPS="wait 120;wait 300;lua StructuralCollapseTest.persistCheck()" bash ../PZTestHarness/pzt run KEEP_SAVE=1
 ```
 
-`tools/mapcheck` holds the offline map check (rules applied to the whole vanilla map).
+`tools/mapcheck` holds the offline map check (rules applied to the whole vanilla map). The multiplayer car drop is tested on a hosted server from `../_mptest` (scenarios `sc`, `scfar`, `scmid`, `scmid60`).
+
+## Changes
+
+- 1.2.2: a car on a floor that falls now also comes down in multiplayer (1.2.1 only woke its physics, which a server does not run).
 
 ## Support
 
